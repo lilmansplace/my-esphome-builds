@@ -98,7 +98,7 @@ switch:
 binary_sensor:
   # Physical button toggles the plug.
   - platform: gpio
-    id: button
+    id: plug_button
     internal: true
     pin:
       number: GPIO13
