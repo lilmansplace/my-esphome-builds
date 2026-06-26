@@ -1,0 +1,10 @@
+{
+  "name": "pantry-fridge-power",
+  "version": "0.0.0",
+  "changelog": "https://github.com/lilmansplace/my-esphome-builds/releases",
+  "ota": {
+    "url": "https://github.com/lilmansplace/my-esphome-builds/releases/download/v0.0.0/pantry-fridge-power.bin",
+    "md5": "00000000000000000000000000000000",
+    "summary": "Seed manifest - replaced by CI on first tagged release"
+  }
+}
