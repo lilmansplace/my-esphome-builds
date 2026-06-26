@@ -1,0 +1,233 @@
+substitutions:
+  firmware_version: "0.0.0"
+  device_name: "pantry-fridge-power"
+  upper_devicename: "Pantry Fridge Power"
+  # ---- Power-monitoring calibration (BL0937 / HLW8012) ----
+  # Higher current_res  => lower amp readout
+  # Higher voltage_div  => lower voltage readout
+  # Calibrate against the known-good Tasmota readings (e.g. 118 V, 0.02 A, 2 W)
+  current_res: "0.001"
+  voltage_div: "770"
+  energy_update: 3s
+  # How long the compressor must draw current (continuously) before we treat
+  # the fridge as "cooled down" and switch the indicator from red to blue.
+  cool_time: 15min
+
+esphome:
+  name: "${device_name}"
+  friendly_name: "${upper_devicename}"
+  comment: "XS-SSA05 power monitoring plug - small Coke fridge"
+  name_add_mac_suffix: true
+  project:
+    name: lilmansplace.xs_ssa05
+    version: ${firmware_version}
+  on_boot:
+    priority: -100
+    then:
+      - binary_sensor.template.publish:
+          id: cooled_down
+          state: false
+      - script.execute: update_indicators
+
+esp8266:
+  board: esp8285
+
+# Enable Home Assistant API
+api:
+
+ota:
+  - platform: esphome
+  - platform: http_request
+
+logger:
+
+web_server:
+
+captive_portal:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 15min
+  ap:
+    ssid: "${device_name}"
+    password: !secret web_server_password
+
+time:
+  - platform: sntp
+    timezone: "US/Mountain"
+    servers:
+      - 192.168.20.1
+
+text_sensor:
+  - platform: version
+    name: "ESPHome Version"
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    mac_address:
+      name: "MAC Address"
+
+button:
+  - platform: restart
+    name: "${upper_devicename} Restart"
+  - platform: safe_mode
+    name: "${upper_devicename} Restart (Safe Mode)"
+
+# ---- Relay: the single plug output feeding the fridge ----
+# ALWAYS_ON so the fridge regains power after any reboot/outage.
+switch:
+  - platform: gpio
+    name: "Plug"
+    id: relay
+    pin: GPIO12
+    icon: mdi:fridge
+    restore_mode: ALWAYS_ON
+    # Any relay transition restarts the "cooled down" evaluation.
+    on_turn_on:
+      - binary_sensor.template.publish:
+          id: cooled_down
+          state: false
+      - script.execute: update_indicators
+    on_turn_off:
+      - binary_sensor.template.publish:
+          id: cooled_down
+          state: false
+      - script.execute: update_indicators
+
+binary_sensor:
+  # Physical button toggles the plug.
+  - platform: gpio
+    id: button
+    internal: true
+    pin:
+      number: GPIO13
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - switch.toggle: relay
+
+  # Internal: true once the compressor has been drawing current continuously
+  # for ${cool_time}. We only act on the rising edge and latch the result into
+  # "cooled_down" so normal compressor cycling doesn't flip the light back.
+  - platform: template
+    id: compressor_cooling
+    internal: true
+    lambda: |-
+      if (isnan(id(power_w).state)) {
+        return false;
+      }
+      return id(relay).state && id(power_w).state > id(power_threshold).state;
+    filters:
+      - delayed_on: ${cool_time}
+    on_press:
+      - binary_sensor.template.publish:
+          id: cooled_down
+          state: true
+      - script.execute: update_indicators
+
+  # Latched state shown in HA. Updated only via publish (no lambda), so it
+  # holds "cooled" until the relay is cycled. Mirrors the blue indicator LED.
+  - platform: template
+    name: "Cooled Down"
+    id: cooled_down
+    device_class: cold
+    icon: mdi:snowflake
+
+# ---- Indicator LEDs (both active-low / inverted) ----
+# Driven only by update_indicators; not user-controllable.
+#   Relay off ............ both off
+#   Relay on, warm ....... red   (no/low current = compressor not cooling)
+#   Relay on, cooled ..... blue  (drew current for >= ${cool_time})
+output:
+  - platform: gpio
+    id: red_led
+    pin:
+      number: GPIO0      # Relay_i 2
+      inverted: true
+  - platform: gpio
+    id: blue_led
+    pin:
+      number: GPIO15     # Relay_i 3
+      inverted: true
+
+script:
+  - id: update_indicators
+    then:
+      - if:
+          condition:
+            switch.is_off: relay
+          then:
+            - output.turn_off: red_led
+            - output.turn_off: blue_led
+          else:
+            - if:
+                condition:
+                  binary_sensor.is_on: cooled_down
+                then:
+                  - output.turn_on: blue_led
+                  - output.turn_off: red_led
+                else:
+                  - output.turn_on: red_led
+                  - output.turn_off: blue_led
+
+number:
+  # Power (W) above which the compressor is considered to be drawing current.
+  # Idle/standby is ~2 W; the compressor pulls much more while cooling.
+  - platform: template
+    name: "Compressor Power Threshold"
+    id: power_threshold
+    entity_category: config
+    icon: mdi:gauge
+    optimistic: true
+    min_value: 0
+    max_value: 100
+    initial_value: 15
+    step: 1
+    unit_of_measurement: "W"
+    mode: box
+    restore_value: true
+
+# ---- Power monitoring (HLWBL: SELi=GPIO3, CF=GPIO5, CF1=GPIO14) ----
+sensor:
+  - platform: hlw8012
+    model: BL0937
+    sel_pin:
+      number: GPIO3
+      inverted: true
+    cf_pin: GPIO5
+    cf1_pin: GPIO14
+    current_resistor: ${current_res}
+    voltage_divider: ${voltage_div}
+    change_mode_every: 3
+    update_interval: ${energy_update}
+    current:
+      name: "Current"
+      id: current_a
+      unit_of_measurement: A
+      accuracy_decimals: 2
+    voltage:
+      name: "Voltage"
+      id: voltage_v
+      unit_of_measurement: V
+      accuracy_decimals: 1
+    power:
+      name: "Power"
+      id: power_w
+      unit_of_measurement: W
+      accuracy_decimals: 1
+
+  # Cumulative energy (kWh) integrated from instantaneous power.
+  - platform: total_daily_energy
+    name: "Energy Today"
+    power_id: power_w
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001  # W*h -> kWh
+
+  - platform: uptime
+    name: "Uptime"
+
+packages:
+  ota_updates: !include includes/ota-updates.yaml
